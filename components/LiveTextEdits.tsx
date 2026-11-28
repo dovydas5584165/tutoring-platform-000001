@@ -42,18 +42,29 @@ const ss = () => (typeof window !== "undefined" ? window.sessionStorage : undefi
 const keepSpaces = (orig: string, rep: string) =>
   (orig.match(/^[\s ]*/)?.[0] ?? "") + rep.trim() + (orig.match(/[\s ]*$/)?.[0] ?? "");
 
-/** Swaps texts on the live page and keeps them swapped while React re-renders. */
+type Rule = { nth: Map<number, string>; pageAll?: string; globalAll?: string };
+
+const eligible = (n: Text) => !!n.nodeValue?.trim() && !n.parentElement?.closest(SKIP);
+
+/**
+ * Swaps texts on the live page and keeps them swapped while React re-renders.
+ * When an edit targets one occurrence of a repeated text ("the 2nd «Daugiau»"), the whole page is
+ * rescanned in page order on every change, so the right one is counted.
+ */
 class TextSwapper {
-  private map = new Map<string, string>();
+  private rules = new Map<string, Rule>();
+  private hasNth = false;
   private originals = new WeakMap<Text, string>();
   private written = new WeakMap<Text, string>();
   private observer: MutationObserver;
 
   constructor() {
     this.observer = new MutationObserver((muts) => {
+      if (!this.rules.size) return;
+      if (this.hasNth) { this.scan(); return; }
       for (const m of muts) {
-        if (m.type === "characterData") this.process(m.target as Text);
-        else m.addedNodes.forEach((n) => this.walk(n));
+        if (m.type === "characterData") this.apply(m.target as Text, 0);
+        else m.addedNodes.forEach((n) => this.walk(n, (t) => this.apply(t, 0)));
       }
     });
     this.observer.observe(document.body, { subtree: true, childList: true, characterData: true });
@@ -61,15 +72,23 @@ class TextSwapper {
 
   disconnect() { this.observer.disconnect(); }
 
-  /** Edits for this page: "every page" edits first, then this page's own edits win. */
+  /** Rules for this page. Priority: this exact occurrence > every occurrence on this page > every page. */
   setEdits(edits: TextEdit[], path: string) {
     const p = normalizePath(path);
-    this.map.clear();
+    this.rules.clear();
+    this.hasNth = false;
     if (!NO_EDIT_PATHS.some((re) => re.test(p))) {
-      for (const e of edits) if (e.path === ALL_PAGES) this.map.set(e.original, e.text);
-      for (const e of edits) if (e.path === p) this.map.set(e.original, e.text);
+      const rule = (o: string) => {
+        if (!this.rules.has(o)) this.rules.set(o, { nth: new Map() });
+        return this.rules.get(o)!;
+      };
+      for (const e of edits) {
+        if (e.path === ALL_PAGES) rule(e.original).globalAll = e.text;
+        else if (e.path === p && e.occurrence > 0) { rule(e.original).nth.set(e.occurrence, e.text); this.hasNth = true; }
+        else if (e.path === p) rule(e.original).pageAll = e.text;
+      }
     }
-    this.walk(document.body);
+    this.scan();
   }
 
   /** The text as the page's code wrote it (before our replacement). */
@@ -79,18 +98,43 @@ class TextSwapper {
     return this.originals.get(node) ?? cur;
   }
 
-  private walk(root: Node) {
-    if (root.nodeType === Node.TEXT_NODE) { this.process(root as Text); return; }
-    if (root.nodeType !== Node.ELEMENT_NODE) return;
-    const it = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let n = it.nextNode(); n; n = it.nextNode()) this.process(n as Text);
+  /** Which occurrence of its text this node is on the page (1-based), and how many there are. */
+  occurrenceOf(node: Text) {
+    const key = normalizeText(this.originalOf(node));
+    let index = 0, total = 0;
+    this.walk(document.body, (t) => {
+      if (normalizeText(this.originalOf(t)) !== key) return;
+      total++;
+      if (t === node) index = total;
+    });
+    return { index: index || 1, total: Math.max(total, 1) };
   }
 
-  private process(node: Text) {
+  /** Re-applies every rule to the whole page, counting occurrences in page order. */
+  private scan() {
+    const counts = new Map<string, number>();
+    this.walk(document.body, (t) => {
+      const key = normalizeText(this.originalOf(t));
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      this.apply(t, n);
+    });
+  }
+
+  private walk(root: Node, fn: (t: Text) => void) {
+    if (root.nodeType === Node.TEXT_NODE) { if (eligible(root as Text)) fn(root as Text); return; }
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    const it = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = it.nextNode(); n; n = it.nextNode()) if (eligible(n as Text)) fn(n as Text);
+  }
+
+  /** Shows the right text in `node`; `nth` = its occurrence number (0 = unknown, only "all" rules apply). */
+  private apply(node: Text, nth: number) {
+    if (!eligible(node)) return;
     const cur = node.nodeValue ?? "";
-    if (!cur.trim() || node.parentElement?.closest(SKIP)) return;
     const orig = this.originalOf(node);
-    const rep = this.map.get(normalizeText(orig));
+    const r = this.rules.get(normalizeText(orig));
+    const rep = r ? (r.nth.get(nth) ?? r.pageAll ?? r.globalAll) : undefined;
     const want = rep === undefined ? orig : keepSpaces(orig, rep);
     if (want !== cur) {
       this.written.set(node, want);
@@ -120,7 +164,8 @@ function textNodeAt(x: number, y: number): Text | null {
   return direct.find(over) ?? (direct.length === 1 ? direct[0] : null);
 }
 
-type Dialog = { node: Text; original: string; value: string; scope: "page" | "all"; existing: TextEdit | null };
+type Scope = "one" | "page" | "all";
+type Dialog = { original: string; index: number; total: number; value: string; scope: Scope; existing: TextEdit | null };
 
 /** Mounted once in the root layout. Renders nothing unless edit mode is on. */
 export default function LiveTextEdits() {
@@ -194,12 +239,16 @@ export default function LiveTextEdits() {
       e.preventDefault();
       e.stopPropagation();
       const original = normalizeText(swapper.current.originalOf(n));
-      const own = edits.find((x) => x.path === path && x.original === original) ?? null;
-      const global = edits.find((x) => x.path === ALL_PAGES && x.original === original) ?? null;
-      const existing = own ?? global;
+      const { index, total } = swapper.current.occurrenceOf(n);
+      const same = (x: TextEdit) => x.original === original;
+      const one = edits.find((x) => same(x) && x.path === path && x.occurrence === index);
+      const pageAll = edits.find((x) => same(x) && x.path === path && x.occurrence === 0);
+      const global = edits.find((x) => same(x) && x.path === ALL_PAGES);
+      const existing = one ?? pageAll ?? global ?? null;
+      const scope: Scope = !existing || existing === one ? "one" : existing === pageAll ? "page" : "all";
       setError("");
       setBoxes([]);
-      setDialog({ node: n, original, value: existing?.text ?? original, scope: existing?.path === ALL_PAGES ? "all" : "page", existing });
+      setDialog({ original, index, total, value: existing?.text ?? original, scope, existing });
     };
     window.addEventListener("mousemove", move, true);
     window.addEventListener("click", click, true);
@@ -237,23 +286,25 @@ export default function LiveTextEdits() {
 
   const save = () => run(async () => {
     if (!dialog) return;
-    const target = dialog.scope === "all" ? ALL_PAGES : path;
+    const { original, existing } = dialog;
+    const target = dialog.scope === "all" ? { path: ALL_PAGES, occurrence: 0 }
+      : { path, occurrence: dialog.scope === "one" ? dialog.index : 0 };
     let list: TextEdit[] | undefined;
-    // Moving the edit to another scope: drop the old one first
-    if (dialog.existing && dialog.existing.path !== target) {
-      list = await api("DELETE", { path: dialog.existing.path, original: dialog.original });
+    // Changing what the edit covers: drop the old one first
+    if (existing && (existing.path !== target.path || existing.occurrence !== target.occurrence)) {
+      list = await api("DELETE", { path: existing.path, original, occurrence: existing.occurrence });
     }
-    const unchanged = normalizeText(dialog.value) === dialog.original || !dialog.value.trim();
+    const unchanged = normalizeText(dialog.value) === original || !dialog.value.trim();
     if (unchanged) {
-      const stillThere = (list ?? edits).find((x) => x.path === target && x.original === dialog.original);
-      return stillThere ? api("DELETE", { path: target, original: dialog.original }) : list;
+      const stillThere = (list ?? edits).find((x) => x.path === target.path && x.original === original && x.occurrence === target.occurrence);
+      return stillThere ? api("DELETE", { ...target, original }) : list;
     }
-    return api("POST", { path: target, original: dialog.original, text: dialog.value });
+    return api("POST", { ...target, original, text: dialog.value });
   });
 
   const resetToOriginal = () => run(async () => {
     if (!dialog?.existing) return;
-    return api("DELETE", { path: dialog.existing.path, original: dialog.original });
+    return api("DELETE", { path: dialog.existing.path, original: dialog.original, occurrence: dialog.existing.occurrence });
   });
 
   const login = async (e: React.FormEvent) => {
@@ -333,9 +384,16 @@ export default function LiveTextEdits() {
               onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save(); }} />
             <fieldset className="text-sm space-y-1">
               <label className="flex items-center gap-2">
-                <input type="radio" checked={dialog.scope === "page"} onChange={() => setDialog({ ...dialog, scope: "page" })} />
-                Tik šiame puslapyje <span className="text-slate-400">({path})</span>
+                <input type="radio" checked={dialog.scope === "one"} onChange={() => setDialog({ ...dialog, scope: "one" })} />
+                Tik šį tekstą
+                {dialog.total > 1 && <span className="text-slate-400">({dialog.index}-as iš {dialog.total} vienodų šiame puslapyje)</span>}
               </label>
+              {dialog.total > 1 && (
+                <label className="flex items-center gap-2">
+                  <input type="radio" checked={dialog.scope === "page"} onChange={() => setDialog({ ...dialog, scope: "page" })} />
+                  Visus {dialog.total} vienodus tekstus šiame puslapyje
+                </label>
+              )}
               <label className="flex items-center gap-2">
                 <input type="radio" checked={dialog.scope === "all"} onChange={() => setDialog({ ...dialog, scope: "all" })} />
                 Visuose puslapiuose, kur yra šis tekstas <span className="text-slate-400">(pvz. apačios juosta)</span>

@@ -13,12 +13,12 @@ const unauthorized = () => NextResponse.json({ error: "Neteisingas slaptažodis"
 
 async function allEdits(): Promise<TextEdit[]> {
   const { data, error } = await supabaseAdmin.from("site_text_edits")
-    .select("path, original, replacement").order("path").order("updated_at");
+    .select("path, original, replacement, occurrence").order("path").order("original").order("occurrence");
   if (error) {
     const hint = /site_text_edits/.test(error.message) ? " (ar paleidote supabase/site_text_edits.sql?)" : "";
     throw new Error(error.message + hint);
   }
-  return (data ?? []).map((r) => ({ path: r.path, original: r.original, text: r.replacement }));
+  return (data ?? []).map((r) => ({ path: r.path, original: r.original, text: r.replacement, occurrence: r.occurrence ?? 0 }));
 }
 
 /** Every edit. `?fresh=1` (used in edit mode) skips the CDN cache. */
@@ -40,14 +40,14 @@ export async function POST(req: NextRequest) {
   if (!edit) return NextResponse.json({ error: "Netinkamas tekstas" }, { status: 400 });
 
   const { error } = await supabaseAdmin.from("site_text_edits").upsert(
-    { path: edit.path, original: edit.original, replacement: edit.text, updated_at: new Date().toISOString() },
-    { onConflict: "path,original" }
+    { path: edit.path, original: edit.original, occurrence: edit.occurrence, replacement: edit.text, updated_at: new Date().toISOString() },
+    { onConflict: "path,original,occurrence" }
   );
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ edits: await allEdits().catch(() => []) });
 }
 
-/** Admin: remove one edit (the page shows the original text again). Body: { path, original } */
+/** Admin: remove one edit (the page shows the original text again). Body: { path, original, occurrence } */
 export async function DELETE(req: NextRequest) {
   if (!isAdmin(req)) return unauthorized();
   const body = await req.json().catch(() => ({}));
@@ -55,7 +55,8 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "Trūksta duomenų" }, { status: 400 });
   }
   const { error } = await supabaseAdmin.from("site_text_edits").delete()
-    .eq("path", normalizePath(body.path)).eq("original", normalizeText(body.original));
+    .eq("path", normalizePath(body.path)).eq("original", normalizeText(body.original))
+    .eq("occurrence", Number.isInteger(body.occurrence) ? body.occurrence : 0);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ edits: await allEdits().catch(() => []) });
 }

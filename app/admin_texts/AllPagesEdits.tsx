@@ -98,9 +98,9 @@ export default function AllPagesEdits({ secret }: { secret: string }) {
               )}
             </div>
             {list.map((e) => (
-              <EditRow key={e.original} edit={e}
-                onSave={(text) => run(() => call("POST", { path: e.path, original: e.original, text }))}
-                onRemove={() => run(() => call("DELETE", { path: e.path, original: e.original }))} />
+              <EditRow key={`${e.original}|${e.occurrence}`} edit={e}
+                onSave={(text) => run(() => call("POST", { path: e.path, original: e.original, occurrence: e.occurrence, text }))}
+                onRemove={() => run(() => call("DELETE", { path: e.path, original: e.original, occurrence: e.occurrence }))} />
             ))}
           </div>
         ))}
@@ -116,7 +116,9 @@ function EditRow({ edit, onSave, onRemove }: { edit: TextEdit; onSave: (text: st
 
   return (
     <div className={`rounded-xl border p-3 space-y-2 ${dirty ? "border-amber-300 bg-amber-50/50" : "border-slate-200"}`}>
-      <p className="text-xs text-slate-500"><span className="font-semibold">Buvo:</span> <span className="line-through decoration-slate-300">{edit.original}</span></p>
+      <p className="text-xs text-slate-500"><span className="font-semibold">Buvo:</span> <span className="line-through decoration-slate-300">{edit.original}</span>
+        {edit.occurrence > 0 && <span className="ml-1 text-slate-400">(tik {edit.occurrence}-as toks tekstas puslapyje)</span>}
+        {edit.occurrence === 0 && edit.path !== ALL_PAGES && <span className="ml-1 text-slate-400">(visi tokie tekstai puslapyje)</span>}</p>
       <textarea value={value} onChange={(e) => setValue(e.target.value)} rows={Math.min(6, Math.max(1, Math.ceil(value.length / 80)))}
         className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 resize-y" />
       <div className="flex justify-end gap-3 text-sm">
