@@ -1,11 +1,12 @@
 /**
- * Root layout: fonts, global metadata, cookie consent banner.
+ * Root layout: fonts, global metadata, cookie consent banner, edited texts.
  */
 
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import CookieConsent from "@/components/CookieConsent";
+import LiveTextEdits from "@/components/LiveTextEdits";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
 
 const geistSans = Geist({
@@ -54,6 +55,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {children}
         {/* Google Analytics, Tag Manager and the Meta Pixel load only after consent */}
         <CookieConsent />
+        {/* Text changes made in edit mode (/admin_texts → "Visi puslapiai") */}
+        <LiveTextEdits />
       </body>
     </html>
   );

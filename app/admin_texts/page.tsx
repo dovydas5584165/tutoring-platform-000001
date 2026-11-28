@@ -2,7 +2,8 @@
 
 /**
  * Admin page for editing the website texts (password protected, same password as /admin_tutors).
- * Fields and their defaults are defined in lib/siteTexts.ts.
+ * Tab "Pradinis puslapis": structured home page texts (fields and defaults in lib/siteTexts.ts).
+ * Tab "Visi puslapiai": click-to-edit on any page (see AllPagesEdits.tsx and components/LiveTextEdits.tsx).
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -13,6 +14,7 @@ import {
   DEFAULT_TEXTS, TEXT_SECTIONS, mergeTexts,
   type ListItem, type TextField, type TextValue, type TextValues,
 } from "@/lib/siteTexts";
+import AllPagesEdits from "./AllPagesEdits";
 
 const STORAGE_KEY = "admin_secret"; // shared with /admin_tutors and /admin_access_codes
 
@@ -28,6 +30,11 @@ export default function TextsAdmin() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [tab, setTab] = useState<"home" | "all">("home");
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("skiltis") === "visi") setTab("all");
+  }, []);
 
   const api = useCallback(async (method: string, body?: unknown, key = secret) => {
     const res = await fetch("/api/site-texts", {
@@ -120,9 +127,9 @@ export default function TextsAdmin() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <div className="max-w-6xl mx-auto px-4 md:px-8 pt-6 md:pt-8 pb-32 lg:grid lg:grid-cols-[14rem_1fr] lg:gap-8">
+      <div className={`max-w-6xl mx-auto px-4 md:px-8 pt-6 md:pt-8 pb-32 ${tab === "home" ? "lg:grid lg:gap-8 lg:grid-cols-[14rem_1fr]" : "max-w-4xl"}`}>
         {/* Section menu (desktop) */}
-        <aside className="hidden lg:block">
+        <aside className={tab === "home" ? "hidden lg:block" : "hidden"}>
           <nav className="sticky top-6 space-y-1 text-sm">
             <p className="font-bold text-slate-900 mb-2">Puslapio dalys</p>
             {TEXT_SECTIONS.map((s) => {
@@ -141,13 +148,27 @@ export default function TextsAdmin() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="text-2xl font-bold">Svetainės tekstai</h1>
-              <p className="text-sm text-slate-500">Pakeiskite tekstą ir paspauskite „Išsaugoti“ – pradinis puslapis atsinaujins iškart.</p>
+              <p className="text-sm text-slate-500">
+                {tab === "home"
+                  ? "Pakeiskite tekstą ir paspauskite „Išsaugoti“ – pradinis puslapis atsinaujins iškart."
+                  : "Bet kurio puslapio tekstus galite keisti tiesiog spustelėję ant jų."}
+              </p>
             </div>
             <a href="/" target="_blank" rel="noopener" className="flex items-center gap-1.5 text-sm font-semibold text-blue-600 hover:underline">
               Atidaryti svetainę <ExternalLink size={14} />
             </a>
           </div>
 
+          <div className="flex gap-1 p-1 bg-slate-200/60 rounded-xl w-fit text-sm font-semibold">
+            {([["home", "Pradinis puslapis"], ["all", "Visi puslapiai"]] as const).map(([id, label]) => (
+              <button key={id} onClick={() => setTab(id)}
+                className={`px-4 py-1.5 rounded-lg ${tab === id ? "bg-white shadow-sm text-slate-900" : "text-slate-600 hover:text-slate-900"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "all" ? <AllPagesEdits secret={secret} /> : <>
           <label className="flex items-center gap-2 bg-white rounded-xl border px-3 py-2 focus-within:ring-2 focus-within:ring-blue-200">
             <Search size={16} className="text-slate-400" />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Ieškoti teksto, pvz. „25 €“ arba „Google Meet“"
@@ -172,11 +193,12 @@ export default function TextsAdmin() {
             </section>
           ))}
           {sections.length === 0 && <p className="text-center text-slate-500 py-8">Nieko nerasta</p>}
+          </>}
         </main>
       </div>
 
       {/* Save bar */}
-      <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200">
+      {tab === "home" && <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200">
         <div className="max-w-6xl mx-auto px-4 md:px-8 py-3 flex items-center justify-between gap-3">
           <p className="text-sm text-slate-600">
             {dirty
@@ -196,7 +218,7 @@ export default function TextsAdmin() {
             </button>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
