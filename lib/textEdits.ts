@@ -1,10 +1,12 @@
 /**
  * "Click to edit" text replacements that work on any page (see components/LiveTextEdits.tsx).
  * Each edit says: on page `path` (or "*" = every page), show `text` instead of `original`.
+ * `occurrence` picks which one when the same text appears several times on the page:
+ * 1 = the first in page order, 2 = the second, ...; 0 = every occurrence.
  * Stored in the Supabase `site_text_edits` table (see supabase/site_text_edits.sql).
  */
 
-export type TextEdit = { path: string; original: string; text: string };
+export type TextEdit = { path: string; original: string; text: string; occurrence: number };
 
 /** Page paths that never get edits applied (admin pages must stay as written). */
 export const NO_EDIT_PATHS = [/^\/admin/];
@@ -22,13 +24,15 @@ export const normalizePath = (p: string) =>
 /** Validates an edit coming from the admin. Returns null if invalid. */
 export function cleanEdit(raw: unknown): TextEdit | null {
   if (!raw || typeof raw !== "object") return null;
-  const { path, original, text } = raw as Record<string, unknown>;
+  const { path, original, text, occurrence = 0 } = raw as Record<string, unknown>;
   if (typeof path !== "string" || typeof original !== "string" || typeof text !== "string") return null;
+  if (!Number.isInteger(occurrence) || (occurrence as number) < 0 || (occurrence as number) > 10000) return null;
   const p = normalizePath(path.trim());
   const o = normalizeText(original);
   if ((p !== ALL_PAGES && !p.startsWith("/")) || p.length > 300) return null;
   if (!o || o.length > MAX_EDIT_LENGTH || text.length > MAX_EDIT_LENGTH) return null;
-  return { path: p, original: o, text };
+  // "Every page" edits always cover every occurrence (positions differ from page to page)
+  return { path: p, original: o, text, occurrence: p === ALL_PAGES ? 0 : (occurrence as number) };
 }
 
 /** Public pages offered in the admin as starting points for edit mode. */
