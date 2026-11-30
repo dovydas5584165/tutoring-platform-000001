@@ -34,6 +34,7 @@ export type AccessCodeRow = {
   expires_at: string;
   active: boolean;
   uses: number;
+  max_uses: number | null; // null = unlimited attempts
 };
 
 /** Readable random code, e.g. "imone-7k3m9q" */
@@ -47,4 +48,12 @@ export function generateCode(company: string) {
   const bytes = crypto.getRandomValues(new Uint8Array(6));
   const suffix = Array.from(bytes, (b) => chars[b % chars.length]).join("");
   return `${prefix}-${suffix}`;
+}
+
+/** Parses an attempt limit: blank/0 means unlimited (null), otherwise 1..100000. Returns undefined if invalid. */
+export function parseMaxUses(value: unknown): number | null | undefined {
+  if (value === null || value === undefined || value === "" || value === 0 || value === "0") return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 100_000) return undefined;
+  return n;
 }
