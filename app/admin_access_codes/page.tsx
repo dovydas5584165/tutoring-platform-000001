@@ -2,6 +2,7 @@
 
 /**
  * Admin page for managing career-test access codes (password protected).
+ * A code can be limited in time (months) and, optionally, in attempts (redemptions).
  */
 
 import React, { useCallback, useEffect, useState } from "react";
@@ -14,6 +15,7 @@ type AccessCode = {
   expires_at: string;
   active: boolean;
   uses: number;
+  max_uses: number | null;
 };
 
 const STORAGE_KEY = "admin_secret";
@@ -27,6 +29,7 @@ export default function AccessCodesAdmin() {
   const [company, setCompany] = useState("");
   const [customCode, setCustomCode] = useState("");
   const [months, setMonths] = useState(1);
+  const [maxUses, setMaxUses] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
@@ -73,9 +76,10 @@ export default function AccessCodesAdmin() {
     setBusy(true);
     setError("");
     try {
-      const { code } = await api("POST", { company, months, code: customCode || undefined });
+      const { code } = await api("POST", { company, months, code: customCode || undefined, maxUses: maxUses.trim() || null });
       setCompany("");
       setCustomCode("");
+      setMaxUses("");
       setCodes((c) => [code, ...c]);
     } catch (e) {
       setError((e as Error).message);
@@ -92,6 +96,16 @@ export default function AccessCodesAdmin() {
     } catch (e) {
       setError((e as Error).message);
     }
+  };
+
+  /** Asks for a new attempt limit; empty input = unlimited. */
+  const editLimit = (c: AccessCode) => {
+    const input = window.prompt(
+      `Naujas bandymų limitas kodui "${c.code}" (jau panaudota: ${c.uses}). Palikite tuščią – neribota.`,
+      c.max_uses?.toString() ?? ""
+    );
+    if (input === null) return;
+    patch({ code: c.code, maxUses: input.trim() || null });
   };
 
   const copy = async (code: string) => {
@@ -132,7 +146,7 @@ export default function AccessCodesAdmin() {
           </button>
         </div>
 
-        <form onSubmit={create} className="bg-white rounded-2xl shadow p-6 grid gap-3 md:grid-cols-[2fr_1.5fr_1fr_auto] items-end">
+        <form onSubmit={create} className="bg-white rounded-2xl shadow p-6 grid gap-3 md:grid-cols-[2fr_1.5fr_1fr_1fr_auto] items-end">
           <label className="text-sm font-semibold text-slate-700">
             Įmonė
             <input value={company} onChange={(e) => setCompany(e.target.value)} required
@@ -149,6 +163,11 @@ export default function AccessCodesAdmin() {
               className="mt-1 w-full border rounded-lg px-3 py-2 font-normal">
               {[1, 2, 3, 6, 12].map((m) => <option key={m} value={m}>{m} mėn.</option>)}
             </select>
+          </label>
+          <label className="text-sm font-semibold text-slate-700">
+            Bandymų limitas
+            <input type="number" min={1} value={maxUses} onChange={(e) => setMaxUses(e.target.value)}
+              className="mt-1 w-full border rounded-lg px-3 py-2 font-normal" placeholder="neribota" />
           </label>
           <button disabled={busy} className="bg-blue-600 text-white rounded-lg px-4 py-2 font-semibold flex items-center gap-1 disabled:opacity-50">
             <Plus size={16} /> Sukurti
@@ -168,7 +187,8 @@ export default function AccessCodesAdmin() {
             <tbody>
               {codes.map((c) => {
                 const expired = new Date(c.expires_at).getTime() <= Date.now();
-                const status = !c.active ? "Išjungtas" : expired ? "Pasibaigęs" : "Aktyvus";
+                const usedUp = c.max_uses != null && c.uses >= c.max_uses;
+                const status = !c.active ? "Išjungtas" : expired ? "Pasibaigęs" : usedUp ? "Išnaudotas" : "Aktyvus";
                 const color = status === "Aktyvus" ? "text-green-700 bg-green-50" : "text-red-700 bg-red-50";
                 return (
                   <tr key={c.code} className="border-t">
@@ -180,9 +200,10 @@ export default function AccessCodesAdmin() {
                     <td className="p-3">{c.company}</td>
                     <td className="p-3">{fmt(c.expires_at)}</td>
                     <td className="p-3"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${color}`}>{status}</span></td>
-                    <td className="p-3">{c.uses}</td>
+                    <td className="p-3">{c.max_uses != null ? `${c.uses} / ${c.max_uses}` : c.uses}</td>
                     <td className="p-3 whitespace-nowrap space-x-3 text-right">
                       <button onClick={() => patch({ code: c.code, extendMonths: 1 })} className="text-blue-600 font-semibold">+1 mėn.</button>
+                      <button onClick={() => editLimit(c)} className="text-blue-600">Limitas</button>
                       <button onClick={() => patch({ code: c.code, active: !c.active })} className="text-slate-600">
                         {c.active ? "Išjungti" : "Įjungti"}
                       </button>

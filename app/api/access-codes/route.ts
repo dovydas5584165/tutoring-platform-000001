@@ -4,7 +4,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
-import { isAdmin, generateCode } from "../../../lib/accessCodes";
+import { isAdmin, generateCode, parseMaxUses } from "../../../lib/accessCodes";
 
 const unauthorized = () => NextResponse.json({ error: "Neteisingas slaptažodis" }, { status: 401 });
 
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ codes: data });
 }
 
-/** Create a code for a company. Valid for `months` (default 1) from now. */
+/** Create a code for a company. Valid for `months` (default 1) from now, and for `maxUses` redemptions if given. */
 export async function POST(req: NextRequest) {
   if (!isAdmin(req)) return unauthorized();
   const body = await req.json().catch(() => ({}));
@@ -34,9 +34,14 @@ export async function POST(req: NextRequest) {
   }
   const code = custom || generateCode(company);
 
+  const max_uses = parseMaxUses(body.maxUses);
+  if (max_uses === undefined) {
+    return NextResponse.json({ error: "Bandymų limitas: sveikas skaičius nuo 1 (arba tuščia – neribota)" }, { status: 400 });
+  }
+
   const { data, error } = await supabaseAdmin
     .from("access_codes")
-    .insert({ code, company, expires_at: expires.toISOString() })
+    .insert({ code, company, expires_at: expires.toISOString(), max_uses })
     .select().single();
   if (error) {
     const msg = error.code === "23505" ? "Toks kodas jau yra" : error.message;
@@ -45,7 +50,10 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ code: data });
 }
 
-/** Turn a code on/off, or extend it by N months (from its expiry, or from now if already expired). */
+/**
+ * Turn a code on/off, extend it by N months (from its expiry, or from now if already expired),
+ * or change its attempt limit (`maxUses`: number, or null/"" for unlimited).
+ */
 export async function PATCH(req: NextRequest) {
   if (!isAdmin(req)) return unauthorized();
   const body = await req.json().catch(() => ({}));
@@ -54,6 +62,16 @@ export async function PATCH(req: NextRequest) {
 
   const update: Record<string, unknown> = {};
   if (typeof body.active === "boolean") update.active = body.active;
+  if ("maxUses" in body) {
+    const max_uses = parseMaxUses(body.maxUses);
+    if (max_uses === undefined) {
+      return NextResponse.json({ error: "Bandymų limitas: sveikas skaičius nuo 1 (arba tuščia – neribota)" }, { status: 400 });
+    }
+    update.max_uses = max_uses;
+  }
+  if (Object.keys(update).length === 0 && !body.extendMonths) {
+    return NextResponse.json({ error: "Nėra ką keisti" }, { status: 400 });
+  }
   if (body.extendMonths) {
     const { data: row } = await supabaseAdmin.from("access_codes").select("expires_at").eq("code", code).maybeSingle();
     if (!row) return NextResponse.json({ error: "Kodas nerastas" }, { status: 404 });

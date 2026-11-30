@@ -7,7 +7,10 @@ import { supabaseAdmin } from '../../../lib/supabaseAdmin';
 import { signTestSession, testCookieOptions, TEST_SESSION_SECONDS as SESSION_SECONDS } from '../../../lib/testSession';
 import { clientIp, rateLimit, tooMany, underLimit } from '../../../lib/security';
 
-/** Body: { code }. Sets the test session cookie if the code exists, is active and hasn't expired. */
+/**
+ * Body: { code }. Sets the test session cookie if the code exists, is active, hasn't expired
+ * and (when it has an attempt limit) still has attempts left. Each redemption uses one attempt.
+ */
 export async function POST(req: Request) {
   // Codes are guessable words, so limit WRONG guesses per IP. Correct codes are never limited:
   // a whole company may redeem from one office IP.
@@ -25,7 +28,7 @@ export async function POST(req: Request) {
 
   const { data: row, error } = await supabaseAdmin
     .from('access_codes')
-    .select('code, expires_at, active, uses')
+    .select('code, expires_at, active, uses, max_uses')
     .eq('code', code)
     .maybeSingle();
 
@@ -46,8 +49,38 @@ export async function POST(req: Request) {
     );
   }
 
-  // Usage counter (best effort, not critical)
-  await supabaseAdmin.from('access_codes').update({ uses: (row.uses ?? 0) + 1 }).eq('code', code);
+  const usedUp = () => NextResponse.json(
+    { error: 'Šio kodo bandymų limitas išnaudotas. Susisiekite su mumis dėl naujo kodo.' },
+    { status: 403 }
+  );
+
+  if (row.max_uses == null) {
+    // Unlimited code: usage counter is best effort, not critical
+    await supabaseAdmin.from('access_codes').update({ uses: (row.uses ?? 0) + 1 }).eq('code', code);
+  } else {
+    // Limited code: claim one attempt atomically. The update only matches if `uses` is still the value
+    // we read, so two simultaneous redemptions can't both take the last attempt; retry on a lost race.
+    let uses = row.uses ?? 0;
+    let claimed = false;
+    for (let tries = 0; tries < 5 && !claimed; tries++) {
+      if (uses >= row.max_uses) return usedUp();
+      const { data: updated, error: updError } = await supabaseAdmin
+        .from('access_codes')
+        .update({ uses: uses + 1 })
+        .eq('code', code)
+        .eq('uses', uses)
+        .select('uses');
+      if (updError) {
+        console.error('access_codes claim failed:', updError);
+        return NextResponse.json({ error: 'Nepavyko patikrinti kodo.' }, { status: 500 });
+      }
+      if (updated && updated.length > 0) { claimed = true; break; }
+      const { data: fresh } = await supabaseAdmin.from('access_codes').select('uses').eq('code', code).maybeSingle();
+      if (!fresh) return NextResponse.json({ error: 'Neteisingas kodas.' }, { status: 401 });
+      uses = fresh.uses ?? 0;
+    }
+    if (!claimed) return NextResponse.json({ error: 'Bandykite dar kartą.' }, { status: 503 });
+  }
 
   const response = NextResponse.json({ url: '/test' });
   // Never let the session outlive the code itself
